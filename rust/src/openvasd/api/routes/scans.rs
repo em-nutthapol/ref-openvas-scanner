@@ -108,6 +108,20 @@ async fn post_scans(
         return Err(ApiError::DuplicateCredentials(dup));
     }
 
+    let creds = scan.target.credentials.clone();
+    tokio::task::spawn_blocking(move || {
+        creds.iter().try_for_each(|c| {
+            if c.service == models::Service::Generic {
+                return Err(
+                    "generic credentials are only supported for container-image scans".to_string(),
+                );
+            }
+            c.validate()
+        })
+    })
+    .await?
+    .map_err(ApiError::InvalidCredentials)?;
+
     // generate a random scan id if none was given
     if scan.scan_id.is_empty() {
         scan.scan_id = uuid::Uuid::new_v4().into();
@@ -350,7 +364,7 @@ mod tests {
     };
     use http::HeaderValue;
     use http_body_util::BodyExt;
-    use scannerlib::models::Scan;
+    use scannerlib::models::{Credential, CredentialType, Scan, Service, Target};
 
     async fn config() -> anyhow::Result<ApiConfig> {
         let cfg = Config::from_file(
@@ -529,5 +543,50 @@ mod tests {
         assert!(super::parse_results_range("1-a").is_err());
         assert!(super::parse_results_range("a-3").is_err());
         assert!(super::parse_results_range("a").is_err());
+    }
+
+    /// Tests that POST /scans rejects invalid credentials with 400
+    #[tokio::test]
+    async fn post_scan_validates_credentials() -> anyhow::Result<()> {
+        let cfg = config().await?;
+        let mut router = routes::scans::router(
+            cfg.scanner,
+            Authentication::ApiKey,
+            Arc::new(vec!["client".to_string()]),
+            true,
+        )
+        .into_service();
+
+        let up = |service: Service, username: &str| Credential {
+            service,
+            port: None,
+            credential_type: CredentialType::UP {
+                username: username.into(),
+                password: "pw".into(),
+                privilege: None,
+            },
+        };
+
+        let cases = [
+            (up(Service::SSH, "user"), StatusCode::CREATED),
+            (up(Service::SSH, ""), StatusCode::BAD_REQUEST),
+            (up(Service::Generic, "user"), StatusCode::BAD_REQUEST),
+        ];
+        for (credential, expected) in cases {
+            let scan = Scan {
+                target: Target {
+                    credentials: vec![credential.clone()],
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut req = json_request("POST", "/", &scan);
+            req.headers_mut()
+                .insert("X-Api-Key", HeaderValue::from_static("client"));
+            let resp = send_request(&mut router, req).await;
+            assert_eq!(resp.status(), expected, "{credential:?}");
+        }
+
+        Ok(())
     }
 }
