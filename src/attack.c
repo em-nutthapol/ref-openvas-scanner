@@ -30,6 +30,7 @@
 #include "plugs_req.h"
 #include "processes.h"
 #include "sighand.h"
+#include "util/kb.h"
 #include "utils.h"
 
 #include <arpa/inet.h> /* for inet_ntoa() */
@@ -127,6 +128,24 @@ set_kb_readable (int host_kb_index)
                                              host_kb_index);
   kb_lnk_reset (main_kb);
 }
+
+#ifdef FEATURE_KB_LREM
+/**
+ * @brief Remove the host kb from the list of readable KBs used by ospd-openvas
+ *
+ * @param host_kb_index The Kb index used for the host, to be removed
+ *        from a list key in the main_kb.
+ */
+static void
+unset_kb_readable (int host_kb_index)
+{
+  kb_t main_kb = NULL;
+
+  connect_main_kb (&main_kb);
+  kb_remove_int_from_list (main_kb, "internal/dbindex", host_kb_index);
+  kb_lnk_reset (main_kb);
+}
+#endif // end FEATURE_KB_LREM
 
 /**
  * @brief Set scan status. This helps ospd-openvas to
@@ -879,6 +898,9 @@ attack_start (struct ipc_context *ipcc, struct attack_start_args *args)
 
       kb_item_set_str_with_main_kb_check (kb, "internal/host_deny", "True", 0);
       g_warning ("Host %s access denied.", ip_str);
+#ifdef FEATURE_KB_LREM
+      unset_kb_readable (kb_get_kb_index (kb));
+#endif
       return;
     }
 #endif
@@ -899,7 +921,6 @@ attack_start (struct ipc_context *ipcc, struct attack_start_args *args)
   g_free (hostnames);
   attack_host (globals, &hostip, args);
   nasl_okrb5_clean_files (ip_str);
-  kb_lnk_reset (main_kb);
 
   if (!scan_is_stopped ())
     {
@@ -915,7 +936,11 @@ attack_start (struct ipc_context *ipcc, struct attack_start_args *args)
         "Vulnerability scan %s finished for host %s in %ld.%.2ld seconds",
         globals->scan_id, ip_str, (long) (now.tv_sec - then.tv_sec),
         (long) ((now.tv_usec - then.tv_usec) / 10000));
+#ifdef FEATURE_KB_LREM
+      unset_kb_readable (kb_get_kb_index (kb));
+#endif
     }
+  kb_lnk_reset (main_kb);
 }
 
 static int
